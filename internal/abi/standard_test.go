@@ -60,14 +60,58 @@ func TestStandardNames(t *testing.T) {
 func TestLookupStandard(t *testing.T) {
 	t.Parallel()
 
-	std, err := abi.LookupStandard(" SEP41 ")
-	require.NoError(t, err)
-	assert.Equal(t, "sep41", std.Name)
+	tests := []struct {
+		name        string
+		input       string
+		wantName    string
+		wantError   bool
+		wantSubstr  string
+	}{
+		{
+			name:       "happy path with surrounding spaces and mixed case",
+			input:      " SEP41 ",
+			wantName:   "sep41",
+			wantError:  false,
+		},
+		{
+			name:       "empty input is invalid",
+			input:      "",
+			wantError:  true,
+			wantSubstr: `""`,
+		},
+		{
+			name:       "whitespace only input is invalid",
+			input:      "   ",
+			wantError:  true,
+			wantSubstr: `""`,
+		},
+		{
+			name:       "unknown standard is rejected",
+			input:      "erc20",
+			wantError:  true,
+			wantSubstr: `"erc20"`,
+		},
+	}
 
-	_, err = abi.LookupStandard("erc20")
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			std, err := abi.LookupStandard(tt.input)
+			if tt.wantError {
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), `"erc20"`)
+				if tt.wantSubstr != "" {
+					assert.Contains(t, err.Error(), tt.wantSubstr)
+				}
 	assert.Contains(t, err.Error(), "sep41")
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantName, std.Name)
+		})
+	}
 }
 
 func BenchmarkLookupStandard(b *testing.B) {

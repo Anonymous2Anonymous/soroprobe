@@ -249,8 +249,65 @@ func TestParseWasmRejectsAModuleWithoutASpec(t *testing.T) {
 	require.Error(t, err)
 }
 
-// TestJSONRoundTripChange tests that a Change struct can be marshaled
-// and unmarshaled round-trip through JSON without losing data.
+func TestHasBreakingEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	infoTable := []struct {
+		name    string
+		changes []abi.Change
+		want    bool
+	}{
+		{
+			name:    "empty changes slice",
+			changes: nil,
+			want:    false,
+		},
+		{
+			name:    "empty allocated changes slice",
+			changes: []abi.Change{},
+			want:    false,
+		},
+		{
+			name: "only non-breaking changes",
+			changes: []abi.Change{
+				{Breaking: false, Subject: "fn foo", Detail: "argument 1 renamed"},
+				{Breaking: false, Subject: "fn bar", Detail: "function added"},
+			},
+			want: false,
+		},
+		{
+			name: "single breaking change",
+			changes: []abi.Change{
+				{Breaking: true, Subject: "fn foo", Detail: "function removed"},
+			},
+			want: true,
+		},
+		{
+			name: "mixed changes with breaking at start",
+			changes: []abi.Change{
+				{Breaking: true, Subject: "fn foo", Detail: "return type changed"},
+				{Breaking: false, Subject: "fn bar", Detail: "function added"},
+			},
+			want: true,
+		},
+		{
+			name: "mixed changes with breaking at end",
+			changes: []abi.Change{
+				{Breaking: false, Subject: "fn bar", Detail: "function added"},
+				{Breaking: true, Subject: "fn foo", Detail: "argument type changed"},
+			},
+			want: true,
+		},
+	}
+
+	for _, tt := range infoTable {
+		t.Run(tt.name, func(t *testing.T) {
+			got := abi.HasBreaking(tt.changes)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestJSONRoundTripChange(t *testing.T) {
 	t.Parallel()
 
