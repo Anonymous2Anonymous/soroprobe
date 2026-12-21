@@ -83,7 +83,7 @@ func TestLookupStandard(t *testing.T) {
 			name:       "whitespace only input is invalid",
 			input:      "   ",
 			wantError:  true,
-			wantSubstr: `""`,
+			wantSubstr: `"   "`,
 		},
 		{
 			name:       "unknown standard is rejected",

@@ -5,7 +5,6 @@ import (
 
 	"github.com/soroworks/soroprobe/internal/api"
 	"github.com/soroworks/soroprobe/internal/probe"
-	"github.com/soroworks/soroprobe/internal/stellar/stellartest"
 )
 
 // ExampleNew builds an HTTP API server with custom options and verifies its address.
