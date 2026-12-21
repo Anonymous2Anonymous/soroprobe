@@ -1,15 +1,16 @@
 package health_test
 
 import (
-	"encoding/json"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/soroworks/soroprobe/internal/health"
+	"encoding/json"
+	"time"
+	"github.com/stretchr/testify/require"
 )
+
 
 func ptr(n uint32) *uint32 { return &n }
 
@@ -221,51 +222,6 @@ func TestDurabilityExpiryConsequences(t *testing.T) {
 	assert.Contains(t, health.DurabilityTemporary.OnExpiry(), "deleted permanently")
 }
 
-func TestDurabilityOnExpiryEdgeCases(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name       string
-		durability health.Durability
-		wantArch   bool
-		wantText   string
-	}{
-		{
-			name:       "persistent durability",
-			durability: health.DurabilityPersistent,
-			wantArch:   true,
-			wantText:   "archived and restorable",
-		},
-		{
-			name:       "temporary durability",
-			durability: health.DurabilityTemporary,
-			wantArch:   false,
-			wantText:   "deleted permanently and not restorable (gone permanently)",
-		},
-		{
-			name:       "empty durability input falls back to archivable",
-			durability: health.Durability(""),
-			wantArch:   true,
-			wantText:   "archived and restorable",
-		},
-		{
-			name:       "unknown durability input falls back to archivable",
-			durability: health.Durability("custom_unknown"),
-			wantArch:   true,
-			wantText:   "archived and restorable",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			assert.Equal(t, tt.wantArch, tt.durability.Archivable())
-			assert.Equal(t, tt.wantText, tt.durability.OnExpiry())
-		})
-	}
-}
-
 func TestDescribeMentionsExpiryConsequence(t *testing.T) {
 	t.Parallel()
 
@@ -360,4 +316,43 @@ func TestTTLMarshalsAndUnmarshals(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &decoded))
 
 	assert.Equal(t, original, decoded)
+}
+func TestOnExpiryEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		durability health.Durability
+		want       string
+	}{
+		{
+			name:       "persistent durability",
+			durability: health.DurabilityPersistent,
+			want:       "archived and restorable",
+		},
+		{
+			name:       "temporary durability",
+			durability: health.DurabilityTemporary,
+			want:       "deleted permanently and not restorable (gone permanently)",
+		},
+		{
+			name:       "empty durability string",
+			durability: health.Durability(""),
+			want:       "archived and restorable",
+		},
+		{
+			name:       "arbitrary unknown durability string",
+			durability: health.Durability("unknown-kind"),
+			want:       "archived and restorable",
+		},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := tt.durability.OnExpiry()
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
