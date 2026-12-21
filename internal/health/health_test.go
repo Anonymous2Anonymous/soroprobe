@@ -317,6 +317,7 @@ func TestTTLMarshalsAndUnmarshals(t *testing.T) {
 
 	assert.Equal(t, original, decoded)
 }
+
 func TestOnExpiryEdgeCases(t *testing.T) {
 	t.Parallel()
 
