@@ -877,3 +877,33 @@ func TestConfigMarshalsAndUnmarshals(t *testing.T) {
 
 	assert.Equal(t, original, decoded)
 }
+
+func TestLoadEdgeCases(t *testing.T) {
+	t.Run("empty file gives defaults", func(t *testing.T) {
+		cfg, err := config.Load(writeConfig(t, ""))
+		require.NoError(t, err)
+		assert.Equal(t, config.Default(), cfg)
+	})
+
+	t.Run("whitespace-only file gives defaults", func(t *testing.T) {
+		cfg, err := config.Load(writeConfig(t, "   \n\t  "))
+		require.NoError(t, err)
+		assert.Equal(t, config.Default(), cfg)
+	})
+
+	t.Run("empty JSON object gives defaults", func(t *testing.T) {
+		cfg, err := config.Load(writeConfig(t, `{}`))
+		require.NoError(t, err)
+		assert.Equal(t, config.Default(), cfg)
+	})
+
+	t.Run("truncated JSON is rejected", func(t *testing.T) {
+		_, err := config.Load(writeConfig(t, `{"rpc_url": "https://rpc.example.com"`))
+		require.Error(t, err)
+	})
+
+	t.Run("wrong field type is rejected", func(t *testing.T) {
+		_, err := config.Load(writeConfig(t, `{"timeout": 5}`))
+		require.Error(t, err)
+	})
+}
