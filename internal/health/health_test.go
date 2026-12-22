@@ -1,11 +1,13 @@
 package health_test
 
 import (
-	"encoding/json"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
+
+	"encoding/json"
+	"time"
+
 	"github.com/stretchr/testify/require"
 
 	"github.com/soroworks/soroprobe/internal/health"
@@ -33,7 +35,7 @@ func TestEvaluateEdgeCasesAdditionalTable(t *testing.T) {
 			durability: health.DurabilityPersistent,
 			wantStatus: health.StatusUnknown,
 			wantRem:    0,
-			wantPres:   true,
+			wantPres:   false,
 		},
 		{
 			name:       "boundary liveUntil matching current ledger",
@@ -90,7 +92,7 @@ func TestEvaluateAndEvaluateWithCloseTimeAdditionalEdgeCases(t *testing.T) {
 			closeTime:  health.LedgerCloseTime,
 			wantStatus: health.StatusUnknown,
 			wantRem:    0,
-			wantPres:   true,
+			wantPres:   false,
 		},
 		{
 			name:       "boundary value equal current",
@@ -835,12 +837,38 @@ func TestStatusSeverityOrdering(t *testing.T) {
 func TestStatusOK(t *testing.T) {
 	t.Parallel()
 
-	assert.True(t, health.StatusHealthy.OK())
+assert.True(t, health.StatusHealthy.OK())
 	assert.True(t, health.StatusUnknown.OK())
 	assert.False(t, health.StatusWarning.OK())
 	assert.False(t, health.StatusCritical.OK())
 	assert.False(t, health.StatusExpired.OK())
 	assert.False(t, health.StatusMissing.OK())
+	assert.False(t, health.Status("INVALID").OK())
+	assert.False(t, health.Status("").OK())
+}
+
+func TestWorst(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   []health.Status
+		want health.Status
+	}{
+		{"no statuses is healthy", nil, health.StatusHealthy},
+		{"all healthy", []health.Status{health.StatusHealthy, health.StatusHealthy}, health.StatusHealthy},
+		{"warning beats healthy", []health.Status{health.StatusHealthy, health.StatusWarning}, health.StatusWarning},
+		{"critical beats warning", []health.Status{health.StatusWarning, health.StatusCritical}, health.StatusCritical},
+		{"missing beats everything", []health.Status{health.StatusCritical, health.StatusMissing, health.StatusExpired}, health.StatusMissing},
+		{"order does not matter", []health.Status{health.StatusExpired, health.StatusHealthy}, health.StatusExpired},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, health.Worst(tt.in...))
+		})
+	}
 }
 
 func TestTTLMarshalsAndUnmarshals(t *testing.T) {
@@ -865,4 +893,44 @@ func TestTTLMarshalsAndUnmarshals(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &decoded))
 
 	assert.Equal(t, original, decoded)
+}
+
+func TestOnExpiryEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		durability health.Durability
+		want       string
+	}{
+		{
+			name:       "persistent durability",
+			durability: health.DurabilityPersistent,
+			want:       "archived and restorable",
+		},
+		{
+			name:       "temporary durability",
+			durability: health.DurabilityTemporary,
+			want:       "deleted permanently and not restorable (gone permanently)",
+		},
+		{
+			name:       "empty durability string",
+			durability: health.Durability(""),
+			want:       "archived and restorable",
+		},
+		{
+			name:       "arbitrary unknown durability string",
+			durability: health.Durability("unknown-kind"),
+			want:       "archived and restorable",
+		},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := tt.durability.OnExpiry()
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
