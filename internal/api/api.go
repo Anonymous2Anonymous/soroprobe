@@ -25,6 +25,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/soroworks/soroprobe/internal/config"
 	"github.com/soroworks/soroprobe/internal/probe"
@@ -60,6 +61,10 @@ type Server struct {
 	readyAt  time.Time
 	readyErr error
 	readySet bool
+	// readySingleflight collapses concurrent readiness probes that arrive
+	// while the cached result is stale into one RPC call, so a cache expiry
+	// does not turn every request in flight into its own RPC round trip.
+	readySingleflight singleflight.Group
 }
 
 // Options configures a Server.
@@ -406,8 +411,20 @@ func (s *Server) takeTokens(client string, cost float64, now time.Time) int {
 	bucket.tokens = math.Min(bucket.capacity, bucket.tokens+now.Sub(bucket.updatedAt).Seconds()*s.ratePerSecond)
 	bucket.updatedAt = now
 	bucket.seenAt = now
+
+	// A batch already in debt from an earlier oversized request must wait for
+	// that debt to refill before anything else is served, oversized or not.
+	if bucket.tokens < 0 {
+		return int(math.Ceil((cost - bucket.tokens) / s.ratePerSecond))
+	}
+	// A single request can legitimately cost more than the configured burst
+	// (a large checks batch). Let it through on its own, going into debt,
+	// rather than raising capacity: that would permanently relax this
+	// client's burst limit for every later request, which is the bug this
+	// guards against.
 	if cost > bucket.capacity {
-		bucket.capacity = cost
+		bucket.tokens -= cost
+		return 0
 	}
 	if bucket.tokens < cost {
 		return int(math.Ceil((cost - bucket.tokens) / s.ratePerSecond))
