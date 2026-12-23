@@ -162,11 +162,11 @@ func (s *Server) handleChecks(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
+		s.writeError(w, r, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
 		return
 	}
 	if len(body.Checks) > maxAPIBatchChecks {
-		writeError(w, http.StatusBadRequest, fmt.Errorf(
+		s.writeError(w, r, http.StatusBadRequest, fmt.Errorf(
 			"%d checks exceeds the per-request limit of %d; split the batch or use `soroprobe check --file`",
 			len(body.Checks), maxAPIBatchChecks))
 		return
@@ -174,7 +174,7 @@ func (s *Server) handleChecks(w http.ResponseWriter, r *http.Request) {
 
 	result, err := s.prober.CheckBatch(r.Context(), body)
 	if err != nil {
-		writeError(w, statusForError(err), err)
+		s.writeError(w, r, statusForError(err), err)
 		return
 	}
 
@@ -188,11 +188,11 @@ func (s *Server) handleSimulate(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
+		s.writeError(w, r, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
 		return
 	}
 	if body.ContractID == "" || body.Function == "" {
-		writeError(w, http.StatusBadRequest, errors.New("contract_id and function are required"))
+		s.writeError(w, r, http.StatusBadRequest, errors.New("contract_id and function are required"))
 		return
 	}
 	if err := body.validate(); err != nil {
@@ -212,7 +212,7 @@ func (s *Server) handleSimulate(w http.ResponseWriter, r *http.Request) {
 		Trace:              body.Trace,
 	})
 	if err != nil {
-		writeError(w, statusForError(err), err)
+		s.writeError(w, r, statusForError(err), err)
 		return
 	}
 
@@ -224,13 +224,13 @@ func (s *Server) handleSimulate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 	durability, err := durabilityParam(r)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		s.writeError(w, r, http.StatusBadRequest, err)
 		return
 	}
 
 	estimateExtend, err := estimateExtendParam(r)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		s.writeError(w, r, http.StatusBadRequest, err)
 		return
 	}
 
@@ -241,7 +241,7 @@ func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 		EstimateExtend: estimateExtend,
 	})
 	if err != nil {
-		writeError(w, statusForError(err), err)
+		s.writeError(w, r, statusForError(err), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
@@ -264,14 +264,14 @@ func estimateExtendParam(r *http.Request) (uint32, error) {
 func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
 	durability, err := durabilityParam(r)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		s.writeError(w, r, http.StatusBadRequest, err)
 		return
 	}
 
 	query := r.URL.Query()
 	if standard := query.Get("standard"); standard != "" {
 		if _, err := abi.LookupStandard(standard); err != nil {
-			writeError(w, http.StatusBadRequest, err)
+			s.writeError(w, r, http.StatusBadRequest, err)
 			return
 		}
 	}
@@ -288,7 +288,7 @@ func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
 	if val := query.Get("max_instructions"); val != "" {
 		v, err := strconv.ParseUint(val, 10, 32)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid max_instructions: %w", err))
+			s.writeError(w, r, http.StatusBadRequest, fmt.Errorf("invalid max_instructions: %w", err))
 			return
 		}
 		u32v := uint32(v) //nolint:gosec // G115: bounded by ParseUint(,10,32)
@@ -297,7 +297,7 @@ func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
 	if val := query.Get("max_fee"); val != "" {
 		v, err := strconv.ParseInt(val, 10, 64)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid max_fee: %w", err))
+			s.writeError(w, r, http.StatusBadRequest, fmt.Errorf("invalid max_fee: %w", err))
 			return
 		}
 		checkReq.MaxFeeStroops = &v
@@ -305,20 +305,20 @@ func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
 	if val := query.Get("max_write_bytes"); val != "" {
 		v, err := strconv.ParseUint(val, 10, 32)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid max_write_bytes: %w", err))
+			s.writeError(w, r, http.StatusBadRequest, fmt.Errorf("invalid max_write_bytes: %w", err))
 			return
 		}
 		u32v := uint32(v) //nolint:gosec // G115: bounded by ParseUint(,10,32)
 		checkReq.MaxWriteBytes = &u32v
 	}
 	if err := checkOptionParams(query, &checkReq); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		s.writeError(w, r, http.StatusBadRequest, err)
 		return
 	}
 
 	result, err := s.prober.Check(r.Context(), checkReq)
 	if err != nil {
-		writeError(w, statusForError(err), err)
+		s.writeError(w, r, statusForError(err), err)
 		return
 	}
 
@@ -373,7 +373,7 @@ func checkOptionParams(query url.Values, req *probe.CheckRequest) error {
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	contractID := chi.URLParam(r, "contract")
 	if contractID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("contract id is required"))
+		s.writeError(w, r, http.StatusBadRequest, errors.New("contract id is required"))
 		return
 	}
 
@@ -385,7 +385,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
 		limit, err := strconv.ParseUint(limitStr, 10, 32)
 		if err != nil || limit == 0 {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid limit %q", limitStr))
+			s.writeError(w, r, http.StatusBadRequest, fmt.Errorf("invalid limit %q", limitStr))
 			return
 		}
 		opts.Limit = uint(limit)
@@ -394,7 +394,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if startStr := r.URL.Query().Get("start_ledger"); startStr != "" {
 		start, err := strconv.ParseUint(startStr, 10, 32)
 		if err != nil || start == 0 {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid start_ledger %q", startStr))
+			s.writeError(w, r, http.StatusBadRequest, fmt.Errorf("invalid start_ledger %q", startStr))
 			return
 		}
 		opts.StartLedger = uint32(start)
@@ -402,7 +402,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 	res, err := s.prober.Events(r.Context(), contractID, opts)
 	if err != nil {
-		writeError(w, statusForError(err), err)
+		s.writeError(w, r, statusForError(err), err)
 		return
 	}
 
