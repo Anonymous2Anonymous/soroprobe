@@ -61,17 +61,17 @@ func TestLookupStandard(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name        string
-		input       string
-		wantName    string
-		wantError   bool
-		wantSubstr  string
+		name       string
+		input      string
+		wantName   string
+		wantError  bool
+		wantSubstr string
 	}{
 		{
-			name:       "happy path with surrounding spaces and mixed case",
-			input:      " SEP41 ",
-			wantName:   "sep41",
-			wantError:  false,
+			name:      "happy path with surrounding spaces and mixed case",
+			input:     " SEP41 ",
+			wantName:  "sep41",
+			wantError: false,
 		},
 		{
 			name:       "empty input is invalid",
@@ -106,11 +106,11 @@ func TestLookupStandard(t *testing.T) {
 
 			std, err := abi.LookupStandard(tt.input)
 			if tt.wantError {
-	require.Error(t, err)
+				require.Error(t, err)
 				if tt.wantSubstr != "" {
 					assert.Contains(t, err.Error(), tt.wantSubstr)
 				}
-	assert.Contains(t, err.Error(), "sep41")
+				assert.Contains(t, err.Error(), "sep41")
 				return
 			}
 

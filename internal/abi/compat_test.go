@@ -13,7 +13,6 @@ import (
 	"github.com/soroworks/soroprobe/internal/abi/abitest"
 )
 
-
 func TestHasBreakingEdgeCases(t *testing.T) {
 	t.Parallel()
 
@@ -324,12 +323,12 @@ func TestHasBreaking(t *testing.T) {
 		{
 			name:    "non-breaking change only",
 			changes: []abi.Change{{Breaking: false, Subject: "fn f", Detail: "added"}},
-			want: false,
+			want:    false,
 		},
 		{
 			name:    "breaking change present",
 			changes: []abi.Change{{Breaking: false}, {Breaking: true, Subject: "fn f", Detail: "removed"}},
-			want: true,
+			want:    true,
 		},
 	}
 
