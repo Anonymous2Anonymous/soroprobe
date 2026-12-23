@@ -626,8 +626,14 @@ instead of hiding in the log. --json, --format json, --format markdown and
 			if adminFn != "" && adminKey != "" {
 				return fmt.Errorf("give --admin-fn or --admin-key, not both")
 			}
+			if cmd.Flags().Changed("extend-ledgers") && rentPayer == "" {
+				return fmt.Errorf("--extend-ledgers requires --rent-payer")
+			}
 			if file != "" && (adminFn != "" || adminKey != "" || upgradeability || rentPayer != "") {
 				return fmt.Errorf("--admin-fn, --admin-key, --upgradeability and --rent-payer apply to a single contract, not --file")
+			}
+			if (maxInstructions > 0 || maxFee > 0 || maxWriteBytes > 0 || cmd.Flags().Changed("max-instructions") || cmd.Flags().Changed("max-fee") || cmd.Flags().Changed("max-write-bytes")) && function == "" {
+				return fmt.Errorf("budget limits (--max-instructions, --max-fee, --max-write-bytes) require --fn")
 			}
 			if fromSoroForge != "" && (function != "" || len(callArgs) > 0 || expect != "" || standard != "" ||
 				keyFile != "" || len(dataKeys) > 0 || cmd.Flags().Changed("durability") ||

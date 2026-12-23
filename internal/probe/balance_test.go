@@ -2,11 +2,12 @@ package probe_test
 
 import (
 	"context"
-	"github.com/stellar/go-stellar-sdk/xdr"
+	"encoding/json"
 	"math/big"
 	"runtime"
 	"testing"
 
+	"github.com/stellar/go-stellar-sdk/xdr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -81,4 +82,20 @@ func BenchmarkFormatUnits(b *testing.B) {
 		got = probe.FormatUnits(n, 7)
 	}
 	runtime.KeepAlive(got)
+}
+
+func TestBalanceRequestJSONRoundTrip(t *testing.T) {
+	req := probe.BalanceRequest{ //nolint:gosec // G101: public test contract ID, not a credential
+		Token:   "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+		Holders: []string{"GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASWKUIC7IVW"},
+	}
+
+	data, err := json.Marshal(req)
+	require.NoError(t, err)
+
+	var decoded probe.BalanceRequest
+	err = json.Unmarshal(data, &decoded)
+	require.NoError(t, err)
+
+	assert.Equal(t, req, decoded)
 }

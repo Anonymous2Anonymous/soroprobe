@@ -25,6 +25,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/soroworks/soroprobe/internal/config"
 	"github.com/soroworks/soroprobe/internal/probe"
@@ -60,6 +61,10 @@ type Server struct {
 	readyAt  time.Time
 	readyErr error
 	readySet bool
+	// readySingleflight collapses concurrent readiness probes that arrive
+	// while the cached result is stale into one RPC call, so a cache expiry
+	// does not turn every request in flight into its own RPC round trip.
+	readySingleflight singleflight.Group
 }
 
 // Options configures a Server.
@@ -150,8 +155,8 @@ func New(opts Options) *Server {
 	}
 	r.Use(s.rateLimit)
 
-	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
-		writeError(w, http.StatusNotFound, errors.New("route not found"))
+	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
+		s.writeError(w, req, http.StatusNotFound, errors.New("route not found"))
 	})
 	r.MethodNotAllowed(func(w http.ResponseWriter, req *http.Request) {
 		// A custom 405 replaces chi's default handler, including its Allow header.
@@ -160,7 +165,7 @@ func New(opts Options) *Server {
 				w.Header().Add("Allow", method)
 			}
 		}
-		writeError(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
+		s.writeError(w, req, http.StatusMethodNotAllowed, errors.New("method not allowed"))
 	})
 
 	// /healthz stays outside the authenticated /v1 subtree on purpose: a
@@ -363,7 +368,7 @@ func (s *Server) rateLimit(next http.Handler) http.Handler {
 		retryAfter := s.takeTokens(client, weight, time.Now())
 		if retryAfter > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-			writeError(w, http.StatusTooManyRequests, errors.New("rate limit exceeded"))
+			s.writeError(w, r, http.StatusTooManyRequests, errors.New("rate limit exceeded"))
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -406,8 +411,20 @@ func (s *Server) takeTokens(client string, cost float64, now time.Time) int {
 	bucket.tokens = math.Min(bucket.capacity, bucket.tokens+now.Sub(bucket.updatedAt).Seconds()*s.ratePerSecond)
 	bucket.updatedAt = now
 	bucket.seenAt = now
+
+	// A batch already in debt from an earlier oversized request must wait for
+	// that debt to refill before anything else is served, oversized or not.
+	if bucket.tokens < 0 {
+		return int(math.Ceil((cost - bucket.tokens) / s.ratePerSecond))
+	}
+	// A single request can legitimately cost more than the configured burst
+	// (a large checks batch). Let it through on its own, going into debt,
+	// rather than raising capacity: that would permanently relax this
+	// client's burst limit for every later request, which is the bug this
+	// guards against.
 	if cost > bucket.capacity {
-		bucket.capacity = cost
+		bucket.tokens -= cost
+		return 0
 	}
 	if bucket.tokens < cost {
 		return int(math.Ceil((cost - bucket.tokens) / s.ratePerSecond))
@@ -458,10 +475,12 @@ func noStore(next http.Handler) http.Handler {
 func (s *Server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		next.ServeHTTP(w, r)
+		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		next.ServeHTTP(ww, r)
 		s.log.Debug("request",
 			"method", r.Method,
 			"path", r.URL.Path,
+			"status", ww.Status(),
 			"took", time.Since(start),
 			"request_id", middleware.GetReqID(r.Context()),
 		)
@@ -479,6 +498,17 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func writeError(w http.ResponseWriter, status int, err error) {
+// writeError writes the error response and, for a 5xx status, logs the
+// failure with the request ID so an upstream failure leaves a trace.
+func (s *Server) writeError(w http.ResponseWriter, r *http.Request, status int, err error) {
+	if status >= http.StatusInternalServerError {
+		s.log.Error("request failed",
+			"status", status,
+			"method", r.Method,
+			"path", r.URL.Path,
+			"request_id", middleware.GetReqID(r.Context()),
+			"error", err,
+		)
+	}
 	writeJSON(w, status, errorResponse{Error: err.Error()})
 }

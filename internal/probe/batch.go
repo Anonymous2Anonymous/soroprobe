@@ -361,6 +361,7 @@ type cachedLedgerClient struct {
 	errors  map[string]error
 }
 
+// GetLedgerEntries returns requested entries from the batch prefetch cache.
 func (c *cachedLedgerClient) GetLedgerEntries(_ context.Context, req protocol.GetLedgerEntriesRequest) (protocol.GetLedgerEntriesResponse, error) {
 	response := protocol.GetLedgerEntriesResponse{}
 	for _, key := range req.Keys {
@@ -459,6 +460,14 @@ func validateBatch(req BatchRequest) error {
 		return fmt.Errorf("%w: no checks given", ErrInvalidBatch)
 	case len(req.Checks) > MaxBatchChecks:
 		return fmt.Errorf("%w: %d checks exceeds the limit of %d", ErrInvalidBatch, len(req.Checks), MaxBatchChecks)
+	}
+
+	for i := range req.Checks {
+		// Normalize the "temp" alias the CLI and single-check API accept,
+		// so a batch request using it validates the same way they do.
+		if req.Checks[i].DataDurability == "temp" {
+			req.Checks[i].DataDurability = health.DurabilityTemporary
+		}
 	}
 
 	for i, c := range req.Checks {

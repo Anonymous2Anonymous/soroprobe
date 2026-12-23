@@ -129,17 +129,27 @@ func TestRateLimitWeightsBatchesAndResets(t *testing.T) {
 	first := do(t, h, http.MethodGet, "/v1/unknown", "", nil)
 	assert.Equal(t, http.StatusNotFound, first.Code)
 
-	limited := do(t, h, http.MethodPost, "/v1/checks", `{"checks":[{},{}]}`, nil)
+	// The two-check batch costs more than the burst of 1 and can never be
+	// served by waiting (tokens never climb past capacity), so it is let
+	// through on its own merits rather than rejected: it reaches validation
+	// and fails there instead of being rate-limited.
+	oversized := do(t, h, http.MethodPost, "/v1/checks", `{"checks":[{},{}]}`, nil)
+	assert.Equal(t, http.StatusBadRequest, oversized.Code)
+
+	// That oversized batch must not have raised the client's burst: an
+	// ordinary request right behind it, while the batch's cost is still being
+	// paid down, is rejected.
+	limited := do(t, h, http.MethodGet, "/v1/unknown", "", nil)
 	assert.Equal(t, http.StatusTooManyRequests, limited.Code)
-	assert.Equal(t, "1", limited.Header().Get("Retry-After"))
+	assert.NotEmpty(t, limited.Header().Get("Retry-After"))
 	assert.JSONEq(t, `{"error":"rate limit exceeded"}`, limited.Body.String())
 
 	health := do(t, h, http.MethodGet, "/healthz", "", nil)
 	assert.Equal(t, http.StatusOK, health.Code)
 
 	time.Sleep(30 * time.Millisecond)
-	reset := do(t, h, http.MethodPost, "/v1/checks", `{"checks":[{},{}]}`, nil)
-	assert.Equal(t, http.StatusBadRequest, reset.Code)
+	reset := do(t, h, http.MethodGet, "/v1/unknown", "", nil)
+	assert.Equal(t, http.StatusNotFound, reset.Code)
 }
 
 func TestListenAndServeTLS(t *testing.T) {
@@ -273,6 +283,37 @@ func TestSimulateEndpointRejectsABaselineForAnotherCall(t *testing.T) {
 			`"baseline":{"contract_id":"`+stellartest.WasmContract+`","function":"decimals","cost":{}}}`, nil)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestHandlerEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	h := newServer(t, stellartest.NewFake(t))
+
+	tests := []struct {
+		name   string
+		method string
+		target string
+		body   string
+		want   int
+	}{
+		{"empty simulate body", http.MethodPost, "/v1/simulate", "", http.StatusBadRequest},
+		{"empty checks body", http.MethodPost, "/v1/checks", "", http.StatusBadRequest},
+		{"simulate with empty contract and function", http.MethodPost, "/v1/simulate", `{"contract_id":"","function":""}`, http.StatusBadRequest},
+		{"inspect without a contract id", http.MethodGet, "/v1/inspect/", "", http.StatusNotFound},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			rec := do(t, h, tt.method, tt.target, tt.body, nil)
+			assert.Equal(t, tt.want, rec.Code, "body was: %s", rec.Body.String())
+			if tt.want != http.StatusNotFound {
+				assert.Contains(t, rec.Body.String(), "error")
+			}
+		})
+	}
 }
 
 func TestSimulateEndpointBadRequests(t *testing.T) {
@@ -901,6 +942,54 @@ func TestReadinessCachesFailuresToo(t *testing.T) {
 	rec = do(t, h, http.MethodGet, "/readyz", "", nil)
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	assert.Equal(t, 1, fake.HealthRequests)
+}
+
+// TestReadinessCollapsesConcurrentProbesWhenTheCacheExpires proves the fix
+// for the thundering-herd bug: the readiness mutex was released during the
+// RPC call, so every request that arrived while the cache was expired made
+// its own getHealth call. Several concurrent probes during an expiry window
+// must now share one.
+func TestReadinessCollapsesConcurrentProbesWhenTheCacheExpires(t *testing.T) {
+	t.Parallel()
+
+	const concurrency = 8
+
+	fake := stellartest.NewFake(t)
+	arrived := make(chan struct{}, concurrency)
+	release := make(chan struct{})
+	fake.HealthHook = func() {
+		arrived <- struct{}{}
+		<-release
+	}
+	h := newReadinessServer(t, fake, "Test SDF Network ; September 2015", time.Millisecond)
+	time.Sleep(5 * time.Millisecond) // let the cache go stale before the probes land.
+
+	codes := make(chan int, concurrency)
+	for i := 0; i < concurrency; i++ {
+		go func() {
+			codes <- do(t, h, http.MethodGet, "/readyz", "", nil).Code
+		}()
+	}
+
+	// Exactly one request reaches the fake; the rest wait on the same
+	// in-flight call rather than starting their own.
+	select {
+	case <-arrived:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no request reached the fake")
+	}
+	select {
+	case <-arrived:
+		t.Fatal("a second request reached the fake while the first was still in flight")
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	close(release)
+	for i := 0; i < concurrency; i++ {
+		assert.Equal(t, http.StatusOK, <-codes)
+	}
+
+	assert.Equal(t, 1, fake.HealthRequests, "concurrent probes during a cache expiry must collapse into one RPC call")
 }
 
 func TestLivenessStillIgnoresReadiness(t *testing.T) {

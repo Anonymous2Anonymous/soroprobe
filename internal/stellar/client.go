@@ -11,9 +11,11 @@ package stellar
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -121,6 +123,10 @@ func (c *RPCClient) withTimeout(ctx context.Context) (context.Context, context.C
 	return context.WithTimeout(ctx, c.timeout)
 }
 
+// maxBackoff caps the exponential retry delay so a large --retries cannot
+// produce an overflowing or unreasonably long sleep.
+const maxBackoff = 10 * time.Second
+
 var httpStatusRegex = regexp.MustCompile(`unexpected HTTP status (\d{3})`)
 
 // isTransient reports whether an RPC error is transient and safe to retry.
@@ -128,6 +134,17 @@ func isTransient(err error) bool {
 	if err == nil {
 		return false
 	}
+
+	// A per-attempt timeout — either http.Client.Timeout firing
+	// ("Client.Timeout exceeded while awaiting headers") or our own
+	// per-request context deadline ("context deadline exceeded") — surfaces
+	// as a net.Error whose Timeout() reports true. A slow but otherwise
+	// healthy RPC endpoint deserves a retry, not an immediate failure.
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+
 	msg := err.Error()
 
 	// Check HTTP status code
@@ -155,14 +172,31 @@ func isTransient(err error) bool {
 	return false
 }
 
+// backoffDelay computes the exponential backoff with jitter for a retry
+// attempt (1-indexed): baseDelay * 2^(attempt-1) + random jitter in
+// [0, baseDelay), capped at maxBackoff so a large attempt or baseDelay can't
+// overflow time.Duration or produce an unreasonably long sleep.
+func backoffDelay(baseDelay time.Duration, attempt int) time.Duration {
+	backoff := maxBackoff
+	if shift := attempt - 1; shift >= 0 && shift < 32 {
+		backoff = baseDelay * (1 << shift)
+	}
+	if backoff > maxBackoff || backoff <= 0 {
+		backoff = maxBackoff
+	}
+	jitter := time.Duration(rand.Int63n(int64(baseDelay))) //nolint:gosec // jitter doesn't need crypto rand
+	sleepDur := backoff + jitter
+	if sleepDur > maxBackoff {
+		sleepDur = maxBackoff
+	}
+	return sleepDur
+}
+
 func (c *RPCClient) retry(ctx context.Context, method string, fn func(reqCtx context.Context) error) error {
 	var err error
 	for attempt := 0; attempt <= c.retries; attempt++ {
 		if attempt > 0 {
-			// Exponential backoff with jitter: baseDelay * 2^(attempt-1) + random jitter
-			backoff := c.baseDelay * (1 << (attempt - 1))
-			jitter := time.Duration(rand.Int63n(int64(c.baseDelay))) //nolint:gosec // jitter doesn't need crypto rand
-			sleepDur := backoff + jitter
+			sleepDur := backoffDelay(c.baseDelay, attempt)
 
 			c.log.Debug("retrying transient rpc failure", "method", method, "attempt", attempt, "max_retries", c.retries, "delay", sleepDur, "err", err)
 
@@ -240,10 +274,12 @@ func (c *RPCClient) GetLatestLedger(ctx context.Context) (protocol.GetLatestLedg
 
 // GetLedgers implements Client.
 func (c *RPCClient) GetLedgers(ctx context.Context, req protocol.GetLedgersRequest) (protocol.GetLedgersResponse, error) {
-	ctx, cancel := c.withTimeout(ctx)
-	defer cancel()
-
-	resp, err := c.inner.GetLedgers(ctx, req)
+	var resp protocol.GetLedgersResponse
+	err := c.retry(ctx, "getLedgers", func(reqCtx context.Context) error {
+		var callErr error
+		resp, callErr = c.inner.GetLedgers(reqCtx, req)
+		return callErr
+	})
 	if err != nil {
 		return resp, fmt.Errorf("getLedgers: %w", err)
 	}
@@ -266,10 +302,12 @@ func (c *RPCClient) GetNetwork(ctx context.Context) (protocol.GetNetworkResponse
 
 // GetFeeStats implements Client.
 func (c *RPCClient) GetFeeStats(ctx context.Context) (protocol.GetFeeStatsResponse, error) {
-	ctx, cancel := c.withTimeout(ctx)
-	defer cancel()
-
-	resp, err := c.inner.GetFeeStats(ctx)
+	var resp protocol.GetFeeStatsResponse
+	err := c.retry(ctx, "getFeeStats", func(reqCtx context.Context) error {
+		var callErr error
+		resp, callErr = c.inner.GetFeeStats(reqCtx)
+		return callErr
+	})
 	if err != nil {
 		return resp, fmt.Errorf("getFeeStats: %w", err)
 	}
@@ -278,11 +316,13 @@ func (c *RPCClient) GetFeeStats(ctx context.Context) (protocol.GetFeeStatsRespon
 
 // GetTransaction implements Client.
 func (c *RPCClient) GetTransaction(ctx context.Context, req protocol.GetTransactionRequest) (protocol.GetTransactionResponse, error) {
-	ctx, cancel := c.withTimeout(ctx)
-	defer cancel()
-
+	var resp protocol.GetTransactionResponse
 	start := time.Now()
-	resp, err := c.inner.GetTransaction(ctx, req)
+	err := c.retry(ctx, "getTransaction", func(reqCtx context.Context) error {
+		var callErr error
+		resp, callErr = c.inner.GetTransaction(reqCtx, req)
+		return callErr
+	})
 	c.log.Debug("getTransaction", "hash", req.Hash, "status", resp.Status, "took", time.Since(start), "err", err)
 	if err != nil {
 		return resp, fmt.Errorf("getTransaction: %w", err)
@@ -306,11 +346,13 @@ func (c *RPCClient) GetHealth(ctx context.Context) (protocol.GetHealthResponse, 
 
 // GetEvents implements Client.
 func (c *RPCClient) GetEvents(ctx context.Context, req protocol.GetEventsRequest) (protocol.GetEventsResponse, error) {
-	ctx, cancel := c.withTimeout(ctx)
-	defer cancel()
-
+	var resp protocol.GetEventsResponse
 	start := time.Now()
-	resp, err := c.inner.GetEvents(ctx, req)
+	err := c.retry(ctx, "getEvents", func(reqCtx context.Context) error {
+		var callErr error
+		resp, callErr = c.inner.GetEvents(reqCtx, req)
+		return callErr
+	})
 	c.log.Debug("getEvents", "events", len(resp.Events), "took", time.Since(start), "err", err)
 	if err != nil {
 		return resp, fmt.Errorf("getEvents: %w", err)
